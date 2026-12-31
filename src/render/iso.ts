@@ -18,3 +18,10 @@ export function screenToTile(sx: number, sy: number) {
     ty: Math.floor((b - a) / 2),
   };
 }
+
+/** ワールド座標 → マス座標(小数のまま。道路など連続座標で扱うもの用) */
+export function screenToWorldTile(sx: number, sy: number) {
+  const a = sx / (TILE_W / 2);
+  const b = sy / (TILE_H / 2);
+  return { x: (a + b) / 2, y: (b - a) / 2 };
+}

@@ -4,19 +4,27 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>City Builder</title>
+    <link rel="icon" href="data:," />
     <style>
-      html, body { margin: 0; height: 100%; overflow: hidden; background: #1b2430; }
-      #hud {
-        position: fixed; top: 8px; left: 8px; padding: 8px 12px;
-        font: 14px/1.5 system-ui, sans-serif; color: #fff;
-        background: rgba(0, 0, 0, 0.55); border-radius: 6px;
-        pointer-events: none; white-space: pre;
-      }
+      html, body { margin: 0; height: 100%; overflow: hidden; background: #1b2430; font: 14px/1.4 system-ui, sans-serif; color: #fff; }
+      .panel { position: fixed; background: rgba(0, 0, 0, 0.6); border-radius: 6px; padding: 6px 10px; }
+      #top { top: 8px; left: 8px; display: flex; gap: 12px; align-items: center; }
+      #status { white-space: pre; }
+      #message { position: fixed; top: 52px; left: 8px; color: #ffd27a; text-shadow: 0 1px 2px #000; }
+      #toolbar { bottom: 8px; left: 8px; right: 8px; display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
+      #help { top: 8px; right: 8px; font-size: 12px; opacity: 0.85; }
+      .group { font-size: 12px; opacity: 0.7; margin: 0 2px 0 8px; }
+      button { font: inherit; color: #fff; background: #3a4656; border: 1px solid #556275; border-radius: 4px; padding: 4px 8px; cursor: pointer; }
+      button:hover { background: #4a586b; }
+      button.active { background: #2f7de1; border-color: #7fb2f5; }
     </style>
   </head>
   <body>
     <div id="app"></div>
-    <div id="hud"></div>
+    <div id="top" class="panel"><span id="status"></span><span id="speed"></span></div>
+    <div id="message"></div>
+    <div id="help" class="panel">左ドラッグ: 建設 / 右ドラッグ: 移動 / ホイール: ズーム / Space: 停止</div>
+    <div id="toolbar" class="panel"></div>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>

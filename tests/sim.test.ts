@@ -6,6 +6,7 @@ import { RoadNetwork, coverOf, rasterizeSegment } from "../src/sim/roads";
 import { World, Zone } from "../src/sim/world";
 import { bulldoze, buildRoad, checkRoad, fellForest, placeFacility, setZone } from "../src/sim/actions";
 import { tick } from "../src/sim/tick";
+import { isLargeLot, lotHasRoadAccess, trySpawnLot } from "../src/sim/lots";
 
 /** 地形の影響を受けないよう、全面が平地のワールドを作る */
 function flatWorld(size = 16) {
@@ -160,14 +161,26 @@ describe("actions", () => {
     expect(plain.ok && bridge.ok && bridge.cost > plain.cost).toBe(true);
   });
 
-  it("区画は平地にだけ指定でき、道路に半分以上覆われると外れる", () => {
+  it("区画は道路から4マス以内にだけ指定できる", () => {
     const world = flatWorld();
-    expect(setZone(world, 5, 5, Zone.Residential).ok).toBe(true);
-    expect(setZone(world, 5, 4, Zone.Residential).ok).toBe(true);
+    // 道路がないうちは指定できない
+    expect(setZone(world, 5, 4, Zone.Residential).ok).toBe(false);
     buildRoad(world, 2, 5.5, 12, 5.5, "two1");
-    expect(world.zoneAt(5, 5)).toBe(Zone.None);
-    expect(world.zoneAt(5, 4)).toBe(Zone.Residential);
+    expect(setZone(world, 5, 4, Zone.Residential).ok).toBe(true);
+    expect(setZone(world, 5, 1, Zone.Residential).ok).toBe(true); // 4マス目
+    expect(setZone(world, 5, 0, Zone.Residential).ok).toBe(false); // 5マス目
+    // 道路に覆われたマスには指定できない
     expect(setZone(world, 5, 5, Zone.Residential).ok).toBe(false);
+  });
+
+  it("新しい道路に半分以上覆われたマスは区画指定が外れる", () => {
+    const world = flatWorld();
+    buildRoad(world, 2, 5.5, 12, 5.5, "two1");
+    setZone(world, 5, 3, Zone.Residential);
+    setZone(world, 5, 4, Zone.Residential);
+    buildRoad(world, 2, 3.5, 12, 3.5, "two1");
+    expect(world.zoneAt(5, 3)).toBe(Zone.None);
+    expect(world.zoneAt(5, 4)).toBe(Zone.Residential);
   });
 
   it("発電所は最大10×10。範囲のマスをすべて占有する", () => {
@@ -210,17 +223,92 @@ describe("actions", () => {
   });
 });
 
+/** 横向きの道路と、その上側4マス分の住宅区画を用意する */
+function zonedWorld(zone: Exclude<Zone, 0> = Zone.Residential) {
+  const world = flatWorld(24);
+  world.money = 1e9;
+  buildRoad(world, 1, 10.5, 23, 10.5, "two1");
+  for (let y = 6; y <= 9; y++) for (let x = 2; x < 22; x++) setZone(world, x, y, zone);
+  return world;
+}
+
+describe("lots", () => {
+  it("道路に面していないマスからは敷地を作れない", () => {
+    const world = zonedWorld();
+    expect(trySpawnLot(world, 5, 7)).toBeUndefined();
+    expect(trySpawnLot(world, 5, 9)).toBeDefined();
+  });
+
+  it("すべての建物が道路に面し、敷地は重ならない", () => {
+    const world = zonedWorld();
+    for (let i = 0; i < 400; i++) tick(world);
+    expect(world.lots.size).toBeGreaterThan(5);
+    const seen = new Set<number>();
+    for (const lot of world.lots.values()) {
+      expect(lotHasRoadAccess(world, lot)).toBe(true);
+      // この配置では道路は下側にあるので、敷地の最下段が道路に接する
+      expect(lot.y + lot.h - 1).toBe(9);
+      for (let y = lot.y; y < lot.y + lot.h; y++) {
+        for (let x = lot.x; x < lot.x + lot.w; x++) {
+          const i = world.idx(x, y);
+          expect(seen.has(i)).toBe(false);
+          seen.add(i);
+          expect(world.lotAt[i]).toBe(lot.id);
+          expect(world.zoneAt(x, y)).toBe(lot.zone);
+        }
+      }
+    }
+  });
+
+  it("集合住宅(大型の敷地)は戸建てより広く、人口も多い", () => {
+    const world = zonedWorld();
+    for (let i = 0; i < 400; i++) tick(world);
+    const lots = [...world.lots.values()];
+    const large = lots.filter(isLargeLot);
+    const small = lots.filter((l) => !isLargeLot(l));
+    expect(large.length).toBeGreaterThan(0);
+    expect(small.length).toBeGreaterThan(0);
+    for (const l of large) expect(l.w * l.h).toBeGreaterThanOrEqual(4);
+    for (const l of small) expect(l.w * l.h).toBeLessThanOrEqual(2);
+  });
+
+  it("道路を撤去すると、面していた建物は取り壊される", () => {
+    const world = zonedWorld();
+    for (let i = 0; i < 200; i++) tick(world);
+    expect(world.lots.size).toBeGreaterThan(0);
+    bulldoze(world, 10, 10.5);
+    expect(world.lots.size).toBe(0);
+    expect(world.lotAt.every((v) => v === 0)).toBe(true);
+  });
+
+  it("建物のある場所には道路も施設も置けない。撤去すると敷地ごと区画が外れる", () => {
+    const world = zonedWorld();
+    const lot = trySpawnLot(world, 5, 9)!;
+    expect(buildRoad(world, 5.5, 2, 5.5, 9.5, "two1").ok).toBe(false);
+    expect(placeFacility(world, "park", lot.x, lot.y, 1, 1).ok).toBe(false);
+    expect(bulldoze(world, lot.x + 0.5, lot.y + 0.5).ok).toBe(true);
+    expect(world.lots.size).toBe(0);
+    expect(world.zoneAt(lot.x, lot.y)).toBe(Zone.None);
+  });
+
+  it("区画を塗り替えると、元の建物は取り壊される", () => {
+    const world = zonedWorld();
+    const lot = trySpawnLot(world, 5, 9)!;
+    expect(setZone(world, lot.x, lot.y, Zone.Commercial).ok).toBe(true);
+    expect(world.lots.has(lot.id)).toBe(false);
+  });
+});
+
 describe("tick", () => {
-  it("道路に面した住宅が発展して人口が増え、月初に税収が入る", () => {
+  it("道路に面した住宅が建って人口が増え、月初に税収が入る", () => {
     const world = flatWorld();
     buildRoad(world, 2, 5.5, 12, 5.5, "two1");
     for (let x = 3; x < 11; x++) setZone(world, x, 4, Zone.Residential);
-    setZone(world, 3, 1, Zone.Residential); // 道路に面していない
     const money = world.money;
-    for (let i = 0; i < 120; i++) tick(world);
-    expect(world.day).toBe(120);
+    for (let i = 0; i < 240; i++) tick(world);
+    expect(world.day).toBe(240);
+    expect(world.lots.size).toBeGreaterThan(0);
     expect(world.population).toBeGreaterThan(0);
-    expect(world.level[world.idx(3, 1)]).toBe(0);
     expect(world.lastIncome).toBeGreaterThan(0);
     expect(world.lastExpense).toBeGreaterThan(0);
     expect(world.money).not.toBe(money);
@@ -231,9 +319,11 @@ describe("tick", () => {
       const world = new World(32, 32, 555);
       buildRoad(world, 2, 5.5, 20, 9.5, "two1");
       for (let y = 0; y < 32; y++) for (let x = 0; x < 32; x++) setZone(world, x, y, Zone.Residential);
-      for (let i = 0; i < 90; i++) tick(world);
-      return { money: world.money, pop: world.population, level: [...world.level] };
+      for (let i = 0; i < 200; i++) tick(world);
+      return { money: world.money, pop: world.population, lots: [...world.lots.values()] };
     };
-    expect(run()).toEqual(run());
+    const a = run();
+    expect(a.lots.length).toBeGreaterThan(0);
+    expect(run()).toEqual(a);
   });
 });

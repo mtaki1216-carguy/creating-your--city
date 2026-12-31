@@ -1,5 +1,6 @@
 import { Application, Container, Graphics } from "pixi.js";
-import { World, Zone } from "../sim/world";
+import { World, Zone, type Lot } from "../sim/world";
+import { isLargeLot } from "../sim/lots";
 import { Terrain } from "../sim/terrain";
 import { ROAD_TYPES } from "../sim/roads";
 import type { Building } from "../sim/buildings";
@@ -125,7 +126,7 @@ export class Renderer {
         if (zone !== Zone.None) {
           const tint = zone === Zone.Residential ? 0x58b368 : zone === Zone.Commercial ? 0x3d8fd9 : 0xe0a82e;
           this.quad(tx + 0.04, ty + 0.04, tx + 0.96, ty + 0.96);
-          g.fill({ color: tint, alpha: world.level[i] > 0 ? 0.18 : 0.4 });
+          g.fill({ color: tint, alpha: world.lotAt[i] !== 0 ? 0.2 : 0.4 });
         }
       }
     }
@@ -189,20 +190,19 @@ export class Renderer {
         const i = world.idx(tx, ty);
         if (world.terrain[i] === Terrain.Forest) {
           items.push({ depth: tx + ty + 1, draw: () => this.forestTile(tx, ty) });
-          continue;
         }
-        const zone = world.zones[i] as Zone;
-        const level = world.level[i];
-        if (zone === Zone.None || level === 0) continue;
-        items.push({
-          depth: tx + ty + 1,
-          draw: () => {
-            if (zone === Zone.Residential) this.residential(tx, ty, level);
-            else if (zone === Zone.Commercial) this.commercial(tx, ty, level);
-            else this.industrial(tx, ty, level);
-          },
-        });
       }
+    }
+
+    for (const lot of world.lots.values()) {
+      items.push({
+        depth: lot.x + lot.w + lot.y + lot.h - 1,
+        draw: () => {
+          if (lot.zone === Zone.Residential) this.residential(lot);
+          else if (lot.zone === Zone.Commercial) this.commercial(lot);
+          else this.industrial(lot);
+        },
+      });
     }
 
     for (const b of world.buildings.values()) {
@@ -215,91 +215,101 @@ export class Renderer {
 
   // ---------- 住宅 ----------
 
-  private residential(tx: number, ty: number, level: number) {
-    const wall = pick(WALLS, tx, ty, 1);
-    const roof = pick(ROOFS, tx, ty, 2);
-    if (level === 1) {
-      const [x0, y0, x1, y1] = [tx + 0.22, ty + 0.22, tx + 0.78, ty + 0.78];
-      this.shadow(x0, y0, x1, y1, 14);
-      this.walls(x0, y0, x1, y1, 0, 9, wall);
-      this.door(x1, (y0 + y1) / 2, 0.16, 6);
-      this.windowsY(x0, x1, y1, 3, 7, 1, 1, COLOR.glass);
-      this.hipRoof(x0, y0, x1, y1, 9, 7, roof);
-    } else if (level === 2) {
-      const [x0, y0, x1, y1] = [tx + 0.16, ty + 0.16, tx + 0.84, ty + 0.84];
-      this.shadow(x0, y0, x1, y1, 22);
-      this.walls(x0, y0, x1, y1, 0, 16, wall);
-      this.door(x1, y0 + (y1 - y0) * 0.3, 0.16, 6.5);
-      this.windowsY(x0, x1, y1, 2.5, 14, 2, 2, COLOR.glass);
-      this.windowsX(x1, y0, y1, 9.5, 14, 2, 1, COLOR.glass);
-      this.hipRoof(x0, y0, x1, y1, 16, 8, roof);
-    } else {
-      // 集合住宅
-      const awall = pick(APARTMENT_WALLS, tx, ty, 3);
-      const [x0, y0, x1, y1] = [tx + 0.12, ty + 0.12, tx + 0.88, ty + 0.88];
-      const h = 34 + Math.floor(hash(tx, ty, 4) * 3) * 6;
-      this.shadow(x0, y0, x1, y1, h);
-      this.walls(x0, y0, x1, y1, 0, h, awall);
-      const rows = Math.round(h / 7.5);
-      this.windowsY(x0, x1, y1, 3, h - 2.5, 3, rows, COLOR.glass);
-      this.windowsX(x1, y0, y1, 3, h - 2.5, 3, rows, COLOR.glassDark);
-      this.flatRoof(x0, y0, x1, y1, h, shade(awall, 0.82));
+  private residential(lot: Lot) {
+    const { x, y, level } = lot;
+    if (!isLargeLot(lot)) {
+      // 戸建て: 敷地は1〜2マス。残りは庭
+      const wall = pick(WALLS, x, y, 1);
+      const roof = pick(ROOFS, x, y, 2);
+      const [x0, y0, x1, y1] = [x + 0.2, y + 0.2, x + lot.w - 0.2, y + lot.h - 0.2];
+      const wallH = level === 1 ? 9 : 16;
+      this.shadow(x0, y0, x1, y1, wallH + 6);
+      this.walls(x0, y0, x1, y1, 0, wallH, wall);
+      this.door(x1, y0 + (y1 - y0) * 0.35, 0.16, 6.5);
+      const rows = level === 1 ? 1 : 2;
+      this.windowsY(x0, x1, y1, 2.5, wallH - 2, Math.round((x1 - x0) * 3), rows, COLOR.glass);
+      if (level > 1) this.windowsX(x1, y0, y1, 9.5, wallH - 2, Math.round((y1 - y0) * 3), 1, COLOR.glassDark);
+      this.hipRoof(x0, y0, x1, y1, wallH, level === 3 ? 9 : 7, roof);
+      return;
     }
+    // 集合住宅: 間口・奥行きとも2マス以上の敷地にだけ建つ
+    const wall = pick(APARTMENT_WALLS, x, y, 3);
+    const [x0, y0, x1, y1] = [x + 0.22, y + 0.22, x + lot.w - 0.22, y + lot.h - 0.22];
+    const h = 22 + level * 14;
+    this.shadow(x0, y0, x1, y1, h);
+    this.walls(x0, y0, x1, y1, 0, h, wall);
+    const rows = Math.round(h / 7.5);
+    this.windowsY(x0, x1, y1, 3, h - 2.5, Math.round((x1 - x0) * 3), rows, COLOR.glass);
+    this.windowsX(x1, y0, y1, 3, h - 2.5, Math.round((y1 - y0) * 3), rows, COLOR.glassDark);
+    this.door(x1, (y0 + y1) / 2, 0.3, 7);
+    this.flatRoof(x0, y0, x1, y1, h, shade(wall, 0.82));
+    this.rooftopUnit(x0 + 0.25, y0 + 0.25, h);
   }
 
   // ---------- 商業 ----------
 
-  private commercial(tx: number, ty: number, level: number) {
-    const accent = pick(SHOP_ACCENTS, tx, ty, 1);
-    if (level === 1) {
-      // 店舗: 大きなガラス面と色付きのひさし
-      const [x0, y0, x1, y1] = [tx + 0.14, ty + 0.14, tx + 0.86, ty + 0.86];
-      this.shadow(x0, y0, x1, y1, 13);
-      this.walls(x0, y0, x1, y1, 0, 13, 0xece6d8);
-      this.windowsY(x0, x1, y1, 1.5, 8, 2, 1, COLOR.glass);
-      this.windowsX(x1, y0, y1, 1.5, 8, 2, 1, COLOR.glassDark);
+  private commercial(lot: Lot) {
+    const { x, y, level } = lot;
+    const accent = pick(SHOP_ACCENTS, x, y, 1);
+    if (!isLargeLot(lot)) {
+      // 店舗: 大きなガラス面と色付きのひさし。発展すると2階建てになる
+      const [x0, y0, x1, y1] = [x + 0.14, y + 0.14, x + lot.w - 0.14, y + lot.h - 0.14];
+      const h = level === 1 ? 13 : 21;
+      this.shadow(x0, y0, x1, y1, h);
+      this.walls(x0, y0, x1, y1, 0, h, 0xece6d8);
+      const colsY = Math.round((x1 - x0) * 2.8);
+      const colsX = Math.round((y1 - y0) * 2.8);
+      this.windowsY(x0, x1, y1, 1.5, 8, colsY, 1, COLOR.glass);
+      this.windowsX(x1, y0, y1, 1.5, 8, colsX, 1, COLOR.glassDark);
       this.bandY(x0, x1, y1, 8.5, 11, accent);
       this.bandX(x1, y0, y1, 8.5, 11, shade(accent, 0.75));
-      this.flatRoof(x0, y0, x1, y1, 13, 0xbfb8a8);
-    } else {
-      // オフィス: レベルが上がるとガラス張りの高層になる
-      const tower = level === 3;
-      const wall = tower ? 0x7fa9c9 : pick(OFFICE_WALLS, tx, ty, 2);
-      const h = tower ? 52 + Math.floor(hash(tx, ty, 3) * 3) * 8 : 28;
-      const [x0, y0, x1, y1] = [tx + 0.12, ty + 0.12, tx + 0.88, ty + 0.88];
-      this.shadow(x0, y0, x1, y1, h);
-      this.walls(x0, y0, x1, y1, 0, h, wall);
-      const rows = Math.round(h / 7);
-      const glass = tower ? 0xbfe2f5 : COLOR.glass;
-      this.windowsY(x0, x1, y1, 7, h - 2, tower ? 4 : 3, rows - 1, glass);
-      this.windowsX(x1, y0, y1, 7, h - 2, tower ? 4 : 3, rows - 1, shade(glass, 0.7));
-      this.windowsY(x0, x1, y1, 1, 5.5, 2, 1, COLOR.glass);
-      this.bandY(x0, x1, y1, 5.5, 7, accent);
-      this.flatRoof(x0, y0, x1, y1, h, shade(wall, 0.8));
-      // 屋上の設備
-      this.walls(x0 + 0.2, y0 + 0.2, x0 + 0.45, y0 + 0.45, h, h + 4, 0x9aa0a6);
-      this.top(x0 + 0.2, y0 + 0.2, x0 + 0.45, y0 + 0.45, h + 4, 0xb4bac0);
+      if (level > 1) {
+        this.windowsY(x0, x1, y1, 12.5, 19, colsY + 1, 1, COLOR.glass);
+        this.windowsX(x1, y0, y1, 12.5, 19, colsX + 1, 1, COLOR.glassDark);
+      }
+      this.flatRoof(x0, y0, x1, y1, h, 0xbfb8a8);
+      return;
     }
+    // オフィス: 大型の敷地にだけ建つ。発展するとガラス張りの高層になる
+    const tower = level === 3;
+    const wall = tower ? 0x7fa9c9 : pick(OFFICE_WALLS, x, y, 2);
+    const h = 18 + level * 16 + (tower ? Math.floor(hash(x, y, 3) * 3) * 8 : 0);
+    const [x0, y0, x1, y1] = [x + 0.2, y + 0.2, x + lot.w - 0.2, y + lot.h - 0.2];
+    this.shadow(x0, y0, x1, y1, h);
+    this.walls(x0, y0, x1, y1, 0, h, wall);
+    const rows = Math.round(h / 7) - 1;
+    const glass = tower ? 0xbfe2f5 : COLOR.glass;
+    this.windowsY(x0, x1, y1, 7, h - 2, Math.round((x1 - x0) * 3.2), rows, glass);
+    this.windowsX(x1, y0, y1, 7, h - 2, Math.round((y1 - y0) * 3.2), rows, shade(glass, 0.7));
+    this.windowsY(x0, x1, y1, 1, 5.5, Math.round((x1 - x0) * 2), 1, COLOR.glass);
+    this.bandY(x0, x1, y1, 5.5, 7, accent);
+    this.bandX(x1, y0, y1, 5.5, 7, shade(accent, 0.75));
+    this.flatRoof(x0, y0, x1, y1, h, shade(wall, 0.8));
+    this.rooftopUnit(x0 + 0.25, y0 + 0.25, h);
   }
 
   // ---------- 工業 ----------
 
-  private industrial(tx: number, ty: number, level: number) {
-    const wall = pick(FACTORY_WALLS, tx, ty, 1);
+  private industrial(lot: Lot) {
+    const { x, y, level } = lot;
+    const wall = pick(FACTORY_WALLS, x, y, 1);
     const h = 9 + level * 2;
-    const [x0, y0, x1, y1] = [tx + 0.1, ty + 0.1, tx + 0.9, ty + 0.9];
+    const [x0, y0, x1, y1] = [x + 0.12, y + 0.12, x + lot.w - 0.12, y + lot.h - 0.12];
     this.shadow(x0, y0, x1, y1, h + (level > 1 ? 10 : 0));
     this.walls(x0, y0, x1, y1, 0, h, wall);
     // シャッターと高窓
-    this.rectX(x1, y0 + 0.12, y0 + 0.42, 0, h * 0.7, 0x7d8388);
-    this.windowsY(x0, x1, y1, h * 0.55, h * 0.85, 4, 1, COLOR.glassDark);
+    this.rectX(x1, y0 + 0.12, y0 + 0.44, 0, h * 0.7, 0x7d8388);
+    this.windowsY(x0, x1, y1, h * 0.55, h * 0.85, Math.round((x1 - x0) * 5), 1, COLOR.glassDark);
     this.top(x0, y0, x1, y1, h, shade(wall, 0.72));
-    // 屋根の棟
-    this.walls(x0 + 0.08, y0 + 0.3, x1 - 0.08, y0 + 0.5, h, h + 2.5, shade(wall, 0.9));
-    this.top(x0 + 0.08, y0 + 0.3, x1 - 0.08, y0 + 0.5, h + 2.5, shade(wall, 0.8));
-    if (level >= 2) this.chimney(x0 + 0.18, y1 - 0.3, 0.14, h, 20);
+    // 屋根の棟を1マスごとに
+    for (let k = 0; k < lot.h; k++) {
+      const ry = y + k + 0.4;
+      this.walls(x0 + 0.08, ry, x1 - 0.08, ry + 0.2, h, h + 2.5, shade(wall, 0.9));
+      this.top(x0 + 0.08, ry, x1 - 0.08, ry + 0.2, h + 2.5, shade(wall, 0.8));
+    }
+    const chimneys = level - 1 + (isLargeLot(lot) ? 1 : 0);
+    for (let k = 0; k < chimneys; k++) this.chimney(x0 + 0.12 + k * 0.28, y1 - 0.3, 0.14, h, 18 + k * 5);
     if (level >= 3) {
-      this.chimney(x0 + 0.42, y1 - 0.3, 0.14, h, 26);
       this.walls(x1 - 0.3, y1 - 0.3, x1 - 0.06, y1 - 0.06, h, h + 6, 0xc9cdd1);
       this.top(x1 - 0.3, y1 - 0.3, x1 - 0.06, y1 - 0.06, h + 6, 0xdfe3e6);
     }
@@ -421,16 +431,37 @@ export class Renderer {
     this.top(x0 + 0.06, y0 + 0.06, x1 - 0.06, y1 - 0.06, z, color);
   }
 
-  /** 四方に傾斜する屋根 */
+  /** 四方に傾斜する屋根。細長い建物では、長い辺に沿って棟ができる。 */
   private hipRoof(x0: number, y0: number, x1: number, y1: number, z: number, rise: number, color: number) {
     const e = 0.05;
     const [a, b, c, d] = [x0 - e, y0 - e, x1 + e, y1 + e];
-    const apex = P((x0 + x1) / 2, (y0 + y1) / 2, z + rise);
+    const sx = c - a;
+    const sy = d - b;
+    const cx = (a + c) / 2;
+    const cy = (b + d) / 2;
+    // 棟の両端(正方形なら同じ点になる)
+    const r1 = sx >= sy ? P(a + sy / 2, cy, z + rise) : P(cx, b + sx / 2, z + rise);
+    const r2 = sx >= sy ? P(c - sy / 2, cy, z + rise) : P(cx, d - sx / 2, z + rise);
     const g = this.g;
-    g.poly([...P(a, b, z), ...P(c, b, z), ...apex]).fill(shade(color, 1.15));
-    g.poly([...P(a, b, z), ...P(a, d, z), ...apex]).fill(shade(color, 1.15));
-    g.poly([...P(a, d, z), ...P(c, d, z), ...apex]).fill(color);
-    g.poly([...P(c, b, z), ...P(c, d, z), ...apex]).fill(shade(color, 0.76));
+    const light = shade(color, 1.15);
+    const dark = shade(color, 0.76);
+    if (sx >= sy) {
+      g.poly([...P(a, b, z), ...P(c, b, z), ...r2, ...r1]).fill(light);
+      g.poly([...P(a, b, z), ...P(a, d, z), ...r1]).fill(light);
+      g.poly([...P(a, d, z), ...P(c, d, z), ...r2, ...r1]).fill(color);
+      g.poly([...P(c, b, z), ...P(c, d, z), ...r2]).fill(dark);
+    } else {
+      g.poly([...P(a, b, z), ...P(c, b, z), ...r1]).fill(light);
+      g.poly([...P(a, b, z), ...P(a, d, z), ...r2, ...r1]).fill(light);
+      g.poly([...P(a, d, z), ...P(c, d, z), ...r2]).fill(color);
+      g.poly([...P(c, b, z), ...P(c, d, z), ...r2, ...r1]).fill(dark);
+    }
+  }
+
+  /** 屋上の設備 */
+  private rooftopUnit(x: number, y: number, z: number) {
+    this.walls(x, y, x + 0.3, y + 0.3, z, z + 4, 0x9aa0a6);
+    this.top(x, y, x + 0.3, y + 0.3, z + 4, 0xb4bac0);
   }
 
   /** y が一定の面(左手前)に窓を並べる */

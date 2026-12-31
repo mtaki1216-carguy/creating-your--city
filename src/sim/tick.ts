@@ -1,13 +1,14 @@
-import { World, Zone, BLOCKED_COVER } from "./world";
+import { World, Zone } from "./world";
 import { isMonthStart } from "./calendar";
 import { ROAD_TYPES } from "./roads";
 import { FACILITY_DEFS } from "./buildings";
+import { MAX_LEVEL, lotPopulation, trySpawnLot } from "./lots";
 
-const MAX_LEVEL = 3;
-const POP_PER_LEVEL = 8;
 /** 1か月あたり、人口1人あたりの税収(税率の導入までの仮の値) */
 const TAX_PER_CAPITA = 3;
-const GROW_CHANCE = 0.1;
+/** 1日に、空いている区画のうち何マスで建設を試すか(マップ全体に対する割合) */
+const SPAWN_ATTEMPTS_PER_TILE = 1 / 40;
+const GROW_CHANCE = 0.03;
 
 /** 月初の精算。収入と支出を計算して資金に反映する。 */
 function settleMonth(world: World) {
@@ -28,26 +29,22 @@ function settleMonth(world: World) {
 export function tick(world: World) {
   world.day++;
 
+  // 新しい建物: ランダムに選んだマスが、道路に面した空きの区画なら敷地を切り出す
+  const attempts = Math.ceil(world.w * world.h * SPAWN_ATTEMPTS_PER_TILE);
+  for (let n = 0; n < attempts; n++) {
+    const x = world.rng.int(world.w);
+    const y = world.rng.int(world.h);
+    if (world.zoneAt(x, y) !== Zone.None) trySpawnLot(world, x, y);
+  }
+
+  // 既存の建物の発展
   let population = 0;
-  for (let y = 0; y < world.h; y++) {
-    for (let x = 0; x < world.w; x++) {
-      const i = world.idx(x, y);
-      const zone = world.zones[i] as Zone;
-      if (zone === Zone.None) continue;
-
-      // 道路に面していれば少しずつ発展、面していなければ衰退
-      const usable = world.roadCover(x, y) < BLOCKED_COVER;
-      const connected = usable && world.hasRoadAccess(x, y);
-      if (connected && world.level[i] < MAX_LEVEL && world.rng.chance(GROW_CHANCE)) {
-        world.level[i]++;
-        world.dirty = true;
-      } else if (!connected && world.level[i] > 0 && world.rng.chance(GROW_CHANCE)) {
-        world.level[i]--;
-        world.dirty = true;
-      }
-
-      if (zone === Zone.Residential) population += world.level[i] * POP_PER_LEVEL;
+  for (const lot of world.lots.values()) {
+    if (lot.level < MAX_LEVEL && world.rng.chance(GROW_CHANCE)) {
+      lot.level++;
+      world.dirty = true;
     }
+    population += lotPopulation(lot);
   }
   world.population = population;
 

@@ -1,4 +1,5 @@
-import { World, Zone, BLOCKED_COVER } from "./world";
+import { World, Zone, BLOCKED_COVER, MAX_ZONE_DEPTH } from "./world";
+import { removeLot, validateLots } from "./lots";
 import { Terrain } from "./terrain";
 import { ROAD_TYPES, rasterizeSegment, coverOf, type RoadTypeId } from "./roads";
 import { COSTS, FACILITY_DEFS, ZONE_DEFS, type FacilityKind } from "./buildings";
@@ -18,13 +19,15 @@ export function snapPoint(x: number, y: number) {
 
 export function setZone(world: World, x: number, y: number, zone: Exclude<Zone, 0>): Result {
   if (!world.isBuildable(x, y)) return fail("ここには区画を指定できません");
+  if (!world.inZoneRange(x, y)) return fail(`区画は道路から${MAX_ZONE_DEPTH}マス以内に指定してください`);
   const i = world.idx(x, y);
   if (world.zones[i] === zone) return fail("すでに同じ区画です");
   const cost = ZONE_DEFS[zone].cost;
   if (world.money < cost) return fail("資金が足りません");
   world.money -= cost;
+  // 別の区画の建物が建っていたら取り壊す
+  if (world.lotAt[i] !== 0) removeLot(world, world.lotAt[i]);
   world.zones[i] = zone;
-  world.level[i] = 0;
   world.dirty = true;
   return { ok: true, cost };
 }
@@ -56,8 +59,7 @@ export function checkRoad(
   let cost = length * def.costPerTile;
   for (let i = 0; i < mask.length; i++) {
     if (mask[i] === 0) continue;
-    if (world.buildingAt[i] !== 0) return fail("建物があるため道路を引けません");
-    if (world.level[i] > 0) return fail("建物があるため道路を引けません");
+    if (world.buildingAt[i] !== 0 || world.lotAt[i] !== 0) return fail("建物があるため道路を引けません");
     const cover = coverOf(mask[i]);
     if (world.terrain[i] === Terrain.Water) cost += COSTS.bridgePerTile * cover;
     if (world.terrain[i] === Terrain.Forest) cost += COSTS.fellForest;
@@ -86,10 +88,7 @@ export function buildRoad(
   for (let i = 0; i < world.roadMask.length; i++) {
     if (world.roadMask[i] === 0) continue;
     if (world.terrain[i] === Terrain.Forest) world.terrain[i] = Terrain.Land;
-    if (coverOf(world.roadMask[i]) >= BLOCKED_COVER) {
-      world.zones[i] = Zone.None;
-      world.level[i] = 0;
-    }
+    if (coverOf(world.roadMask[i]) >= BLOCKED_COVER) world.zones[i] = Zone.None;
   }
   return check;
 }
@@ -110,7 +109,7 @@ export function checkFacility(
   for (let ty = y; ty < y + h; ty++) {
     for (let tx = x; tx < x + w; tx++) {
       if (!world.isBuildable(tx, ty)) return fail("建設できないマスが含まれています");
-      if (world.level[world.idx(tx, ty)] > 0) return fail("建物があるため建設できません");
+      if (world.lotAt[world.idx(tx, ty)] !== 0) return fail("建物があるため建設できません");
     }
   }
   const cost = def.costPerTile * w * h;
@@ -137,7 +136,6 @@ export function placeFacility(
       const i = world.idx(tx, ty);
       world.buildingAt[i] = id;
       world.zones[i] = Zone.None;
-      world.level[i] = 0;
     }
   }
   world.dirty = true;
@@ -156,7 +154,7 @@ export function fellForest(world: World, x: number, y: number): Result {
 }
 
 /**
- * 指定位置のものを撤去する。施設 → 道路 → 区画 の順に、最初に見つかったものを消す。
+ * 指定位置のものを撤去する。施設 → 道路 → 区画(建物ごと) の順に、最初に見つかったものを消す。
  * fx, fy はマス内の正確な位置(道路の当たり判定に使う)。資金がマイナスでも実行できる。
  */
 export function bulldoze(world: World, fx: number, fy: number): Result {
@@ -180,12 +178,21 @@ export function bulldoze(world: World, fx: number, fy: number): Result {
   if (seg) {
     world.roads.removeSegment(seg.id);
     world.refreshRoads();
+    // 道路に面さなくなった建物は取り壊される
+    validateLots(world);
     return { ok: true, cost: 0 };
   }
 
   if (world.zones[i] !== Zone.None) {
+    // 建物がある場合は、その敷地全体の区画指定を外す
+    const lot = world.lots.get(world.lotAt[i]);
+    if (lot) {
+      removeLot(world, lot.id);
+      for (let ty = lot.y; ty < lot.y + lot.h; ty++) {
+        for (let tx = lot.x; tx < lot.x + lot.w; tx++) world.zones[world.idx(tx, ty)] = Zone.None;
+      }
+    }
     world.zones[i] = Zone.None;
-    world.level[i] = 0;
     world.dirty = true;
     return { ok: true, cost: 0 };
   }
